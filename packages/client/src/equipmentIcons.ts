@@ -25,6 +25,8 @@ function setIconKey(item: ItemId): ItemId {
 
 export function equipmentIcon(item: ItemId) {
   if (ITEMS[item].mining || ITEMS[item].forestry || ITEMS[item].runeDrop) return { file: item + '.webp' };
+  // 回城卷使用各自绘制并裁到 64×64 的透明底 PNG 图标（紫色系石溪村、蓝色系晨渡村）。
+  if (item === 'return_scroll_shixi' || item === 'return_scroll_chendu') return { file: item + '.png' };
   const source = ITEMS[item].set || ITEMS[item].series ? setIconKey(item) : equipmentArt(item);
   if (/^(pistol|mage_staff|bow|mail)_/.test(source)) return { file: source + '.webp' };
   const weapon = QUATERNIUS_WEAPON_ITEMS.indexOf(source);

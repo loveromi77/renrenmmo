@@ -75,6 +75,8 @@ export function itemModelRef(id: ItemId): ItemModelRef {
   // 卷起的 Quaternius 卷轴比程序拼出的布卷更接近绷带在地上的轮廓。
   if (id === 'military_steel') return { file: 'item_refined_iron.glb' };
   if (id === 'bandage') return { file: 'item_scroll.glb' };
+  // 回城卷没有单独的落地模型，复用寻宝卷轴同款的卷轴模型并按紫/蓝色系加光晕。
+  if (id === 'return_scroll_shixi' || id === 'return_scroll_chendu') return { file: 'item_treasure_scroll.glb' };
   return { file: `item_${id}.glb` };
 }
 

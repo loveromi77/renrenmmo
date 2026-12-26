@@ -18,7 +18,7 @@ import type { VillageAssets, VillageMessage } from '@mmo/shared';
 import { RelicTransport } from './relicTransport';
 import type { RelicChange } from './relicStore';
 import { ARMOR_BREAK_MS, ARMOR_BREAK_MULTIPLIER, ARMOR_BREAK_MONSTER_MULTIPLIER, DODGE_DISTANCE, DODGE_IMMUNITY_MS, JUMP_DISTANCE, RUNNING_JUMP_DISTANCE, JUMP_AIRBORNE_FROM_MS, JUMP_AIRBORNE_UNTIL_MS, REPEL_RANGE, REPEL_DISTANCE, REPEL_DAMAGE_MULTIPLIER, sampleCombatMotion, straightMotionDestination } from '@mmo/shared';
-import type { CombatMotion, SkillBusyReason, SkillErrorReason } from '@mmo/shared';
+import type { CombatMotion, SkillBusyReason, SkillErrorReason, UseErrorReason } from '@mmo/shared';
 import { GrowthStats } from './growthStats';
 import { WorldInteractions } from './worldInteractions';
 import { DragonChallenge, dragonWorldKey } from './dragonChallenge';
@@ -45,6 +45,7 @@ import {
   DISCARD_COOLDOWN_MS, prepareDiscard, readDiscardRequestId,
   levelDamage, levelForXp,
   DROP_LIFETIME_MS,
+  RETURN_SCROLL_CAST_MS,
   DROP_PICKUP_DELAY_MS,
   DROP_SCATTER_RADIUS,
   FIELD_LOOT_ITEM_CHANCE, FIRE_LOOT_RADIUS, FIRE_TREASURE_LOOT_ITEM_CHANCE, TREASURE_LOOT_ITEM_CHANCE,
@@ -570,7 +571,7 @@ export class World {
     this.ai = new MonsterAi(host, map.seed);
     this.interactions = new WorldInteractions({
       seed: map.seed,
-      blocked: p => !!this.duels.opponentId(p.id) || this.keyboardSteps.has(p) || this.relics.channeling(p),
+      blocked: p => !!this.duels.opponentId(p.id) || this.keyboardSteps.has(p) || this.relics.channeling(p) || !!p.returnCast,
       work: (p, object, startedAt = this.clock) => {
         p.work = object ? { objectId: object.id, startedAt, x: object.x, z: object.z, tool: object.mine ? p.publishedPickaxe : 'axe' } : undefined;
         this.messages.broadcastNear(p.id, { t: 'workPose', id: p.id, pose: p.work ?? null });
@@ -1021,6 +1022,7 @@ export class World {
     this.parties.offline(player, this.clock);
     this.dragon.leave(player.characterId, onDragonChapter(player), player);
     this.characters.delete(player.characterId);
+    this.cancelReturnCast(player);
     this.interactions.cancel(player);
     this.relics.lose(player);
     this.removeFromView(player, false);
@@ -1052,6 +1054,7 @@ export class World {
       this.keyboardSteps.delete(p);
       p.keyboardSettledThrough = Math.max(p.keyboardSettledThrough, now);
     }
+    if (p.returnCast) this.cancelReturnCast(p, '移动打断了回城卷引导。');
     // 网关收包和世界步进可交错。保留未结算的轻点，不能把开始时刻一律推到当前模拟步。
     const keyboardAt = directional ? Math.max(now, p.keyboardSettledThrough) : undefined;
     if (p.motion) {
@@ -1082,6 +1085,7 @@ export class World {
   setTarget(id: number, targetId: number, seq?: number, stopMove = false, manual = false, now = this.clock): boolean {
     const p = this.players.get(id);
     if (!p || p.dead) return false;
+    if (p.returnCast) this.cancelReturnCast(p, '操作打断了回城卷引导。');
     // 指令按发送顺序到达。点选时要求停步，即使已落地或寻路仍在后台也应撤销。
     if (stopMove) {
       this.closeKeyboardSegment(p, now, seq);
@@ -1114,6 +1118,7 @@ export class World {
     if (!p) return;
     if (!pressed) { p.manualAttackUntil = 0; return; }
     if (p.dead || p.disconnectedUntil !== null) return;
+    if (p.returnCast) this.cancelReturnCast(p, '出手打断了回城卷引导。');
     if (p.manualAttackUntil <= now) this.cancelCast(p.id, now);
     if (direction) p.attackDirection = direction;
     if (p.targetId && !p.manualAttack) {
@@ -1140,6 +1145,7 @@ export class World {
   interact(id: number, objectId: string, now: number): boolean {
     const p = this.players.get(id);
     if (p?.motion) return false;
+    if (p?.returnCast) this.cancelReturnCast(p, '交互打断了回城卷引导。');
     const started = !!p && this.interactions.start(p, objectId, now);
     if (p && started) { this.cancelCast(p.id, now); this.relics.cancel(p); this.cancelReload(p); }
     return started;
@@ -1165,7 +1171,7 @@ export class World {
       if (p.conn === conn) conn.send({ t: 'smithResult', requestId: msg.requestId, ok, text });
     };
     if (this.interactions.forgeProblem(p, msg.id, now) || this.keyboardSteps.has(p) ||
-      this.duels.opponentId(id) || this.relics.channeling(p) || p.profession.sequence)
+      this.duels.opponentId(id) || this.relics.channeling(p) || p.profession.sequence || p.returnCast)
       return reply(false, '请在本村铁匠旁脱战站定，等待上一笔操作完成。');
     if ('item' in msg && !canEquipClass(p.classId, msg.item)) return reply(false, '不能操作其他职业的武器。');
     const result = prepareSmith(p.bag, p.pickaxe, msg);
@@ -1195,7 +1201,7 @@ export class World {
     const reject = (reason: EnhanceProblem) => this.enhanceError(p, reason, requestId);
     if (mode !== 'gold' && mode !== 'ingot') return reject('invalid');
     if (p.bag.slots[index]?.gem !== gem) return reject('item');
-    if (this.keyboardSteps.has(p) || this.duels.opponentId(id) || this.relics.channeling(p)) return reject('busy');
+    if (this.keyboardSteps.has(p) || this.duels.opponentId(id) || this.relics.channeling(p) || p.returnCast) return reject('busy');
     if (p.dead || p.disconnectedUntil !== null) return reject('combat');
     if (p.lootWrites) return reject('busy');
     const problem = this.interactions.forgeProblem(p, objectId, now);
@@ -1690,6 +1696,7 @@ export class World {
     if (!definition || p.level < definition.level) return reject('locked');
     if (p.lootWrites) return this.skillBusy(p, skill, now - (p.lootPendingSince ?? now) >= 5000 ? 'delayed' : 'saving');
     if (p.motion) return this.skillBusy(p, skill, 'motion');
+    if (p.returnCast) this.cancelReturnCast(p, '施放技能打断了回城卷引导。');
     if (skill === 'dodge' || skill === 'jump') this.cancelCast(p.id, now);
     if (p.mageCast) return this.skillBusy(p, skill, 'casting');
     if ((p.skillCooldowns[skill] ?? 0) > now) return reject('cooldown');
@@ -2226,7 +2233,7 @@ export class World {
       this.keyboardSteps.has(p) || now - p.lastCombatAt < REGEN_DELAY_MS ||
       now - p.lastPvpAt < PVP_DISCONNECT_MS || this.duels.opponentId(id))
       return reject('请在存活、脱战并站定后加点。');
-    if (p.mageCast || p.profession.sequence || this.interactions.busy(id) || this.relics.channeling(p) ||
+    if (p.mageCast || p.profession.sequence || this.interactions.busy(id) || this.relics.channeling(p) || p.returnCast ||
       p.firearm.reloadUntil !== null) return reject('请先完成当前动作。');
     if (p.lootWrites || p.level !== p.publishedLevel || p.dragonClaims.size || this.military.ledger.busy(p.characterId))
       return reject('正在保存角色，请稍后再试。');
@@ -2293,6 +2300,12 @@ export class World {
     if ((def.heal || def.useEffect === 'rations') && p.hp >= p.maxHp) return false;
     if (item === 'bandage' && (p.path || p.pendingTarget || p.moving || now - p.lastCombatAt < REGEN_DELAY_MS)) return false;
     if (def.useEffect === 'rations' && now - p.lastCombatAt < REGEN_DELAY_MS) return false;
+    if (def.useEffect === 'returnScroll') {
+      // 回城卷不能在战斗、切磋、携带物资、技能位移或上一次引导中使用，避免用来脱离战斗或瞬移交物资。
+      const blocked: UseErrorReason | null = this.duels.opponentId(id) ? 'duel' : this.relics.hasOrAcquiring(p) ? 'relic'
+        : p.returnCast || p.motion ? 'busy' : now - p.lastCombatAt < REGEN_DELAY_MS ? 'inCombat' : null;
+      if (blocked) { p.conn.send({ t: 'useError', item, reason: blocked }); return false; }
+    }
     let treasure: Point | undefined;
     if (def.useEffect === 'treasure') {
       treasure = this.map.sites?.objects
@@ -2321,6 +2334,8 @@ export class World {
       p.nextRationAt = now + 1_000;
     } else if (def.useEffect === 'fireResist') {
       p.fireResistUntil = now + 30_000;
+    } else if (def.useEffect === 'returnScroll') {
+      this.startReturnCast(p, def.returnTo ?? p.faction ?? 'stonewatch', now);
     }
     p.nextPotionAt = now + POTION_COOLDOWN_MS;
     if (treasure) this.transferLoot(p, { kind: 'inventory' }, now, () => {
@@ -2343,6 +2358,7 @@ export class World {
     const p = this.players.get(id);
     if (!p) return false;
     // 同款互换后原格物品编号不变，重放会换回旧装备。回执只发给原连接。
+    if (p.returnCast) this.cancelReturnCast(p, '换装打断了回城卷引导。');
     const requests = this.equipRequests.get(p.conn) ?? { last: 0 };
     if (requestId !== undefined) {
       if (requestId <= requests.last) return false;
@@ -2371,6 +2387,7 @@ export class World {
     const mainBefore = p?.equipment.mainHand;
     if (!p || p.dead || p.lootWrites ||
       !unequipToBag(p.bag, p.equipment, p.equipmentAffixes, slot, expected, p.equipmentEnhance, p.socket)) return false;
+    if (p.returnCast) this.cancelReturnCast(p, '换装打断了回城卷引导。');
     this.cancelCast(p.id);
     this.cancelReload(p);
     if (p.equipment.mainHand !== mainBefore) this.mainHandChanged(p);
@@ -2905,6 +2922,8 @@ export class World {
         profile?.playerState.finish(stateAt);
         continue;
       }
+      this.tickReturnCast(p, now);
+      if (!this.players.has(p.id) || p.dead) { profile?.playerState.finish(stateAt); continue; }
       const sets = this.effectsFor(p);
       if (sets[4]) this.updateSetShield(p, now);
       if (sets[5]) this.updateDragonBlood(p, now);
@@ -3793,6 +3812,7 @@ export class World {
       this.setCombatStance(target, now + REGEN_DELAY_MS);
       this.interactions.cancel(target);
       this.relics.cancel(target, '受到攻击，物资读条已中断。');
+      this.cancelReturnCast(target, '受到攻击，回城卷引导已中断。');
       target.rationsUntil = target.nextRationAt = undefined;
       // 已排除闪避、跳跃，按减伤前的定向普攻记录。护甲、护盾和免死不会惩罚前排。
       if (attacker.kind === 'monster' && damageKind === 'melee' && attacker.targetId === target.id) {
@@ -4055,6 +4075,7 @@ export class World {
     e.moving = false;
     e.frostUntil = e.stunnedUntil = undefined;
     if (e.kind === 'player') {
+      this.cancelReturnCast(e);
       this.cancelCast(e.id, now);
       // 清除持续效果与未完成的攻击，倒地不能重置被动技能的冷却。
       const { survivalReady, pursuitReady } = e.profession;
@@ -4128,6 +4149,48 @@ export class World {
     p.setRuntime.nextOathShieldAt = now + SET_OATH_SHIELD_INTERVAL_MS;
     this.view.addToView(p);
     this.sendSetState(p, now);
+  }
+
+  /**
+   * 回城卷开始原地引导：先停步、取消读条和交互，再广播持续 3 秒的离场法阵。
+   * 引导期间角色保持原地，到期由 tickReturnCast 传送；移动、受击、施放技能或离线会中断。
+   */
+  private startReturnCast(p: Player, village: Faction, now: number): void {
+    this.stopPlayer(p);
+    const until = now + RETURN_SCROLL_CAST_MS;
+    p.returnCast = { until, village };
+    this.messages.broadcastNear(p.id, { t: 'returnFx', id: p.id, village, phase: 'depart', x: p.x, z: p.z, until });
+  }
+
+  private tickReturnCast(p: Player, now: number): void {
+    const cast = p.returnCast;
+    if (!cast) return;
+    if (p.disconnectedUntil !== null) { this.cancelReturnCast(p); return; }
+    if (p.motion || p.moving || p.path || p.pendingTarget || p.pathJobSeq !== null) {
+      this.cancelReturnCast(p, '移动打断了回城卷引导。');
+      return;
+    }
+    if (now >= cast.until) this.finishReturnCast(p, cast.village, now);
+  }
+
+  private cancelReturnCast(p: Player, text?: string): void {
+    const cast = p.returnCast;
+    if (!cast) return;
+    p.returnCast = undefined;
+    this.messages.broadcastNear(p.id, { t: 'returnFx', id: p.id, village: cast.village, phase: 'cancel', x: p.x, z: p.z, ...(text ? { text } : {}) });
+  }
+
+  /** 引导完成：按“离开再进入”把玩家移到目标村庄的出生范围，再在到达点广播绽放法阵。 */
+  private finishReturnCast(p: Player, village: Faction, now: number): void {
+    p.returnCast = undefined;
+    this.stopPlayer(p);
+    this.removeFromView(p, true);
+    const pos = this.randomSpawn(village);
+    p.x = pos.x;
+    p.z = pos.z;
+    p.enteredWorldAt = now;
+    this.view.addToView(p);
+    this.messages.broadcastNear(p.id, { t: 'returnFx', id: p.id, village, phase: 'arrive', x: p.x, z: p.z });
   }
 
   private rewardRegularMonster(monster: Monster, now: number): void {
