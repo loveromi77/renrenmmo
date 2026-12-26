@@ -338,7 +338,7 @@ export class WorldInteractions {
 
   /** 自动休息不占用场景操作条，也不能阻止玩家主动换弹或交互。 */
   tickVillageRest(p: Player, now: number, villages: readonly Village[]): void {
-    if (p.hp >= p.maxHp || now - p.lastCombatAt < REGEN_DELAY_MS || this.idleProblem(p) ||
+    if (p.mount || p.hp >= p.maxHp || now - p.lastCombatAt < REGEN_DELAY_MS || this.idleProblem(p) ||
         (!p.targetId && p.manualAttackUntil > now) || now < p.nextAttackAt || now < p.firearmBlockedUntil ||
         now < p.spellReadyAt || p.trialId !== undefined || this.busy(p.id) || this.occupied(p)) {
       return this.endVillageRest(p);

@@ -167,7 +167,7 @@ export function isRangerShot(skill: SkillId): boolean {
   return skill === 'powerShot' || skill === 'multiShot' || skill === 'flurry' || skill === 'arrowRain';
 }
 
-export type SkillErrorReason = 'ammo' | 'reloading' | 'locked' | 'cooldown' | 'missingItem' | 'dead' | 'busy' | 'target' | 'weapon' | 'blocked' | 'range' | 'obstructed' | 'class' | 'focus' | 'mana' | 'manaFull' | 'moving';
+export type SkillErrorReason = 'ammo' | 'reloading' | 'locked' | 'cooldown' | 'missingItem' | 'dead' | 'busy' | 'target' | 'weapon' | 'blocked' | 'range' | 'obstructed' | 'class' | 'focus' | 'mana' | 'manaFull' | 'moving' | 'mounted';
 export type SkillBusyReason = 'saving' | 'delayed' | 'motion' | 'casting' | 'item' | 'interaction';
 
 export interface CombatMotion {

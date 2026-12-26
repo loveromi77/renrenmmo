@@ -66,6 +66,8 @@ export const MAX_VISIBLE_PLAYERS = 96;
 
 /** 移动速度（单位/秒）。 */
 export const MOVE_SPEED = 6;
+/** 骑乘飞鹰时的移动速度倍率：不受冰冻与职业被动影响，也不叠加物资减速。 */
+export const MOUNT_SPEED_MULTIPLIER = 1.75;
 /** 等待键盘或摇杆停步确认的最长时间。超时后由静止快照接管。 */
 export const MOVE_STOP_TIMEOUT_MS = 1000;
 

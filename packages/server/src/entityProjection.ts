@@ -60,6 +60,7 @@ export function info(e: Entity, viewer?: Player): EntityInfo {
     if (e.firearm.reloadUntil !== null) out.reloadUntil = e.firearm.reloadUntil;
     if (e.targetId) out.combatTargetId = e.targetId;
     if (e.combatStanceUntil !== undefined && carriesTwoHandedMelee(e)) out.combatStance = true;
+    if (e.mount) out.mount = e.mount;
     if (e.work) out.work = { ...e.work };
     if (e.restAt) out.restAt = { ...e.restAt };
     if (Object.keys(e.publishedEquipment).length) out.equipment = { ...e.publishedEquipment };

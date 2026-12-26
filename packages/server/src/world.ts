@@ -18,7 +18,7 @@ import type { VillageAssets, VillageMessage } from '@mmo/shared';
 import { RelicTransport } from './relicTransport';
 import type { RelicChange } from './relicStore';
 import { ARMOR_BREAK_MS, ARMOR_BREAK_MULTIPLIER, ARMOR_BREAK_MONSTER_MULTIPLIER, DODGE_DISTANCE, DODGE_IMMUNITY_MS, JUMP_DISTANCE, RUNNING_JUMP_DISTANCE, JUMP_AIRBORNE_FROM_MS, JUMP_AIRBORNE_UNTIL_MS, REPEL_RANGE, REPEL_DISTANCE, REPEL_DAMAGE_MULTIPLIER, sampleCombatMotion, straightMotionDestination } from '@mmo/shared';
-import type { CombatMotion, SkillBusyReason, SkillErrorReason } from '@mmo/shared';
+import type { CombatMotion, MountKind, SkillBusyReason, SkillErrorReason } from '@mmo/shared';
 import { GrowthStats } from './growthStats';
 import { WorldInteractions } from './worldInteractions';
 import { DragonChallenge, dragonWorldKey } from './dragonChallenge';
@@ -37,6 +37,7 @@ import {
   ATTACK_RANGE,
   attackProfile, firearmProblem, isPistol, GAME_PROTOCOL_VERSION, PISTOL_MAGAZINE_SIZE, PISTOL_RELOAD_MS,
   MANUAL_ATTACK_TIMEOUT_MS,
+  MOUNT_SPEED_MULTIPLIER,
   armoredDamage, bagRoom, bagTotals, cloneSlots, combatStats, contractBoardPosition,
   lifestealHeal, thornsDamage, THORNS_ARMOR_BREAK_MS,
   equipFromBag, equipmentDrop, FIELD_LOOT,
@@ -570,7 +571,7 @@ export class World {
     this.ai = new MonsterAi(host, map.seed);
     this.interactions = new WorldInteractions({
       seed: map.seed,
-      blocked: p => !!this.duels.opponentId(p.id) || this.keyboardSteps.has(p) || this.relics.channeling(p),
+      blocked: p => !!p.mount || !!this.duels.opponentId(p.id) || this.keyboardSteps.has(p) || this.relics.channeling(p),
       work: (p, object, startedAt = this.clock) => {
         p.work = object ? { objectId: object.id, startedAt, x: object.x, z: object.z, tool: object.mine ? p.publishedPickaxe : 'axe' } : undefined;
         this.messages.broadcastNear(p.id, { t: 'workPose', id: p.id, pose: p.work ?? null });
@@ -734,7 +735,7 @@ export class World {
       // 先固定高频可选字段的布局，避免首次移动、战斗、拾取的顺序让玩家对象产生不同形状。
       sampledViewSize: 0, viewReset: undefined, pendingEntries: undefined, pendingSnapshot: undefined,
       keyboardAt: undefined, keyboardSettledThrough: now, keyboardRemainingMs: undefined, jumpLandedAt: undefined,
-      jumpMoveTarget: undefined, targetSeq: undefined, motion: undefined, combatStanceUntil: undefined,
+      jumpMoveTarget: undefined, targetSeq: undefined, motion: undefined, combatStanceUntil: undefined, mount: undefined,
       brokenArmorUntil: undefined, frostUntil: undefined, armorBreakUntil: undefined, repelUntil: undefined,
       lootPendingSince: undefined, warehouseChange: undefined, discarded: undefined, military: undefined,
       rationsUntil: undefined, nextRationAt: undefined, fireResistUntil: undefined, restAt: undefined,
@@ -835,6 +836,7 @@ export class World {
     p.firearm.charge = 0;
     p.firearm.chargeUntil = null;
     this.interactions.cancel(p);
+    if (p.mount) this.setMount(p, undefined);
     this.relics.cancel(p);
     this.parties.offline(p, now);
     p.pendingSnapshot = undefined;
@@ -950,6 +952,8 @@ export class World {
 
   duel(id: number, request: DuelRequest, now = this.clock): void {
     const p = this.players.get(id);
+    // 切磋必须在落地后开始，避免带着坐骑加速或飞行状态进入单挑。
+    if (p?.mount) this.setMount(p, undefined);
     if (p) this.duels.request(p, request, now);
   }
 
@@ -1082,6 +1086,8 @@ export class World {
   setTarget(id: number, targetId: number, seq?: number, stopMove = false, manual = false, now = this.clock): boolean {
     const p = this.players.get(id);
     if (!p || p.dead) return false;
+    // 骑乘中不能锁定攻击目标，只允许取消旧目标。
+    if (p.mount && targetId !== 0) return false;
     // 指令按发送顺序到达。点选时要求停步，即使已落地或寻路仍在后台也应撤销。
     if (stopMove) {
       this.closeKeyboardSegment(p, now, seq);
@@ -1112,7 +1118,7 @@ export class World {
   attackInput(id: number, pressed: boolean, now: number, direction?: Point): void {
     const p = this.players.get(id);
     if (!p) return;
-    if (!pressed) { p.manualAttackUntil = 0; return; }
+    if (!pressed || p.mount) { p.manualAttackUntil = 0; return; }
     if (p.dead || p.disconnectedUntil !== null) return;
     if (p.manualAttackUntil <= now) this.cancelCast(p.id, now);
     if (direction) p.attackDirection = direction;
@@ -1139,7 +1145,7 @@ export class World {
 
   interact(id: number, objectId: string, now: number): boolean {
     const p = this.players.get(id);
-    if (p?.motion) return false;
+    if (p?.motion || p?.mount) return false;
     const started = !!p && this.interactions.start(p, objectId, now);
     if (p && started) { this.cancelCast(p.id, now); this.relics.cancel(p); this.cancelReload(p); }
     return started;
@@ -1153,7 +1159,7 @@ export class World {
 
   campAction(id:number, msg:CampRequest, now:number):boolean {
     const p=this.players.get(id);
-    if (!p || !this.acceptWorkshop(p,msg.requestId)) return false;
+    if (!p || p.mount || !this.acceptWorkshop(p,msg.requestId)) return false;
     return this.interactions.camp(p,msg.id,msg.action,now);
   }
 
@@ -1164,6 +1170,7 @@ export class World {
     const reply = (ok: boolean, text: string) => {
       if (p.conn === conn) conn.send({ t: 'smithResult', requestId: msg.requestId, ok, text });
     };
+    if (p.mount) return reply(false, '骑乘飞鹰时无法使用铁匠，请先落地。');
     if (this.interactions.forgeProblem(p, msg.id, now) || this.keyboardSteps.has(p) ||
       this.duels.opponentId(id) || this.relics.channeling(p) || p.profession.sequence)
       return reply(false, '请在本村铁匠旁脱战站定，等待上一笔操作完成。');
@@ -1195,7 +1202,7 @@ export class World {
     const reject = (reason: EnhanceProblem) => this.enhanceError(p, reason, requestId);
     if (mode !== 'gold' && mode !== 'ingot') return reject('invalid');
     if (p.bag.slots[index]?.gem !== gem) return reject('item');
-    if (this.keyboardSteps.has(p) || this.duels.opponentId(id) || this.relics.channeling(p)) return reject('busy');
+    if (this.keyboardSteps.has(p) || p.mount || this.duels.opponentId(id) || this.relics.channeling(p)) return reject('busy');
     if (p.dead || p.disconnectedUntil !== null) return reject('combat');
     if (p.lootWrites) return reject('busy');
     const problem = this.interactions.forgeProblem(p, objectId, now);
@@ -1219,7 +1226,7 @@ export class World {
   runeRoll(id: number, objectId: string, recipe: string, now: number): boolean {
     const p = this.players.get(id);
     const before = p?.bag.gold ?? 0;
-    const started = !!p && this.interactions.rollRunes(p, objectId, recipe, now);
+    const started = !!p && !p.mount && this.interactions.rollRunes(p, objectId, recipe, now);
     if (p && started) {
       this.growth.gold(p, 'rune', p.bag.gold - before);
       this.cancelCast(p.id, now);
@@ -1279,6 +1286,7 @@ export class World {
   runeSocket(id: number, target: RuneTarget, rune: Affix): boolean {
     const p = this.players.get(id);
     if (!p) return false;
+    if (p.mount) return this.runeError(p, 'busy');
     if (p.dead || p.disconnectedUntil !== null) return this.runeError(p, 'dead');
     if (p.lootWrites) return this.runeError(p, 'busy');
     const slot = this.runeTarget(p, target);
@@ -1296,6 +1304,7 @@ export class World {
   runeUnsocket(id: number, target: RuneTarget, rune: Affix): boolean {
     const p = this.players.get(id);
     if (!p) return false;
+    if (p.mount) return this.runeError(p, 'busy');
     if (p.dead || p.disconnectedUntil !== null) return this.runeError(p, 'dead');
     if (p.lootWrites) return this.runeError(p, 'busy');
     const slot = this.runeTarget(p, target);
@@ -1337,7 +1346,7 @@ export class World {
 
   private canHandleFirearm(p: Player, now: number): boolean {
     return p.classId === 'archer' && !p.dead && p.disconnectedUntil === null && isPistol(p.publishedEquipment)
-      && !p.motion && !p.mageCast
+      && !p.mount && !p.motion && !p.mageCast
       && !this.interactions.busy(p.id) && now >= p.firearmBlockedUntil;
   }
 
@@ -1686,6 +1695,7 @@ export class World {
     const definition = SKILLS[skill];
     const reject = (reason: SkillErrorReason) => { p?.conn.send({ t: 'skillError', skill, reason }); return false; };
     if (!p || p.dead || p.disconnectedUntil !== null) return reject('dead');
+    if (p.mount) return reject('mounted');
     if (!skillForClass(p.classId, skill)) return reject('class');
     if (!definition || p.level < definition.level) return reject('locked');
     if (p.lootWrites) return this.skillBusy(p, skill, now - (p.lootPendingSince ?? now) >= 5000 ? 'delayed' : 'saving');
@@ -2288,7 +2298,21 @@ export class World {
   useItem(id: number, item: ItemId, now: number, index?: number): boolean {
     const p = this.players.get(id);
     const def = ITEMS[item];
-    if (!p || p.dead || p.lootWrites || !def.usable || now < p.nextPotionAt) return false;
+    if (!p || p.dead || p.lootWrites || !def.usable) return false;
+    // 坐骑物品反复使用：未骑乘时召唤，骑乘时收回，不消耗物品也不占用药水冷却。
+    if (def.mount) {
+      if (p.mount) { this.setMount(p, undefined); return true; }
+      if ((bagTotals(p.bag)[item] ?? 0) < 1) return false;
+      const blocked = this.mountProblem(p, now);
+      if (blocked) { p.conn.send({ t: 'useError', item, reason: blocked }); return false; }
+      this.setMount(p, def.mount);
+      return true;
+    }
+    if (now < p.nextPotionAt) return false;
+    if (p.mount) {
+      p.conn.send({ t: 'useError', item, reason: 'busy' });
+      return false;
+    }
     if (def.manaRestore && (p.classId !== 'mage' || p.mana >= maxMana(p.classId, p.level, p.activePoints))) return false;
     if ((def.heal || def.useEffect === 'rations') && p.hp >= p.maxHp) return false;
     if (item === 'bandage' && (p.path || p.pendingTarget || p.moving || now - p.lastCombatAt < REGEN_DELAY_MS)) return false;
@@ -2350,10 +2374,10 @@ export class World {
       this.equipRequests.set(p.conn, requests);
     }
     const mainBefore = p.equipment.mainHand;
-    if (p.dead || p.lootWrites || !canEquip(p.classId, p.publishedLevel, item, p.military?.rank) ||
+    if (p.dead || p.lootWrites || p.mount || !canEquip(p.classId, p.publishedLevel, item, p.military?.rank) ||
       !equipFromBag(p.bag, p.equipment, p.equipmentAffixes, item, index, p.equipmentEnhance, p.socket)) {
       if (requestId !== undefined) p.conn.send({ t: 'equipError', requestId,
-        reason: p.dead ? 'dead' : p.lootWrites ? 'busy' : 'unavailable' });
+        reason: p.dead ? 'dead' : (p.lootWrites || p.mount) ? 'busy' : 'unavailable' });
       return false;
     }
     this.cancelCast(p.id);
@@ -2369,7 +2393,7 @@ export class World {
   unequip(id: number, slot: EquipSlot = 'mainHand', expected?: ItemId): boolean {
     const p = this.players.get(id);
     const mainBefore = p?.equipment.mainHand;
-    if (!p || p.dead || p.lootWrites ||
+    if (!p || p.dead || p.lootWrites || p.mount ||
       !unequipToBag(p.bag, p.equipment, p.equipmentAffixes, slot, expected, p.equipmentEnhance, p.socket)) return false;
     this.cancelCast(p.id);
     this.cancelReload(p);
@@ -2423,6 +2447,7 @@ export class World {
       return false;
     };
     if (p.dead) return reject('dead');
+    if (p.mount) return reject('busy');
     if (p.lootWrites) return reject('busy');
     if (p.path || p.moving || p.pendingTarget || p.queued || p.pathJobSeq !== null) return reject('moving');
     if (now - p.lastCombatAt < REGEN_DELAY_MS || now - p.lastPvpAt < PVP_DISCONNECT_MS) return reject('combat');
@@ -2490,8 +2515,8 @@ export class World {
     const reply = (text: string, ok = false) => {
       if (conn === p.conn) conn.send({ t: 'militaryCraftResult', requestId, ok, text });
     };
-    if (p.dead || !p.faction || !this.nearQuestPoint(p, mentorPosition(this.map.size, p.faction)))
-      return reply('请到本村战团导师身边制作。');
+    if (p.dead || p.mount || !p.faction || !this.nearQuestPoint(p, mentorPosition(this.map.size, p.faction)))
+      return reply('请到本村战团导师身边制作，骑乘飞鹰时请先落地。');
     if (p.moving || p.motion || p.path || p.pendingTarget || p.queued || p.pathJobSeq !== null || p.mageCast ||
       now - p.lastCombatAt < REGEN_DELAY_MS) return reply('请先脱战并站定。');
     if (p.lootWrites || this.military.ledger.busy(p.characterId)) return reply('正在保存上一笔操作，请稍后再试。');
@@ -2512,12 +2537,13 @@ export class World {
 
   militaryAction(id: number, msg: MilitaryRequest): void {
     const p = this.players.get(id);
-    if (p && p.disconnectedUntil === null) this.military.request(p, msg);
+    if (p && !p.mount && p.disconnectedUntil === null) this.military.request(p, msg);
   }
 
   villageAction(id: number, msg: VillageMessage, now = this.clock): void {
     const p = this.players.get(id);
     if (!p?.faction || p.dead || p.disconnectedUntil !== null) return;
+    if (p.mount) { p.conn.send({ t: 'villageHint', text: '骑乘飞鹰时无法使用村庄设施，请先落地。' }); return; }
     this.cancelCast(p.id, now);
     if (msg.t === 'relic') {
       this.interactions.cancel(p);
@@ -2584,7 +2610,7 @@ export class World {
   }
 
   private canTrade(p: Player): boolean {
-    return !p.dead && p.lootWrites === 0 && this.merchants.some((m) => Math.hypot(m.x - p.x, m.z - p.z) <= SHOP_RANGE);
+    return !p.dead && !p.mount && p.lootWrites === 0 && this.merchants.some((m) => Math.hypot(m.x - p.x, m.z - p.z) <= SHOP_RANGE);
   }
 
   /**
@@ -2950,10 +2976,10 @@ export class World {
       if (p.keyboardRemainingMs !== undefined) p.keyboardRemainingMs = undefined;
       if (p.jumpLandedAt !== undefined) p.jumpLandedAt = undefined;
       // 本步只有计划中的胜者能捡到；仍按移动后的真实位置重新核对距离与视线。
-      if (this.plannedPickers.size && p.lootWrites === 0 && this.plannedPickers.has(p)) this.pickUpNearby(p, now);
+      if (this.plannedPickers.size && p.lootWrites === 0 && !p.mount && this.plannedPickers.has(p)) this.pickUpNearby(p, now);
       const combatAt = profile?.combat.start() ?? -1;
       if (p.firearm.reloadUntil !== null || p.firearm.charge || isPistol(p.publishedEquipment)) this.updateFirearm(p, now);
-      if (p.targetId !== 0 && (!p.manualAttack || p.manualAttackUntil > now)) this.playerAttack(p, now);
+      if (!p.mount && p.targetId !== 0 && (!p.manualAttack || p.manualAttackUntil > now)) this.playerAttack(p, now);
       else if (p.targetId === 0 && p.manualAttackUntil > now) this.playerMissAttack(p, now);
       profile?.combat.finish(combatAt);
       if (this.tickCount % 10 === p.id % 10) this.checkPatrols(p, now);
@@ -2996,6 +3022,29 @@ export class World {
     p.combatStanceUntil = until;
     if (changed && carriesTwoHandedMelee(p))
       this.messages.broadcastNear(p.id, { t: 'combatStance', id: p.id, active: until !== undefined });
+  }
+
+  /** 切换坐骑并同步给本人与观察者。坐骑只存在内存，不写入角色存档。 */
+  private setMount(p: Player, mount: MountKind | undefined): void {
+    if (p.mount === mount) return;
+    p.mount = mount;
+    if (mount) {
+      // 起飞前收掉地面休息姿势与攻击意图；仍在进行的寻路继续按新航速结算。
+      this.interactions.cancel(p);
+      if (p.restAt) { p.restAt = undefined; this.messages.broadcastNear(p.id, { t: 'restPose', id: p.id, at: null }); }
+      this.setPlayerTarget(p, 0);
+      p.manualAttackUntil = 0;
+    }
+    this.messages.broadcastNear(p.id, { t: 'mount', id: p.id, mount: mount ?? null });
+  }
+
+  /** 召唤坐骑前的状态检查；收回永远允许。 */
+  private mountProblem(p: Player, now: number): Extract<ServerMsg, { t: 'useError' }>['reason'] | null {
+    if (this.duels.opponentId(p.id)) return 'duel';
+    if (this.relics.hasOrAcquiring(p)) return 'relic';
+    if (p.mageCast || p.work || p.motion || p.profession.sequence || this.interactions.busy(p.id)) return 'busy';
+    if (now - p.lastCombatAt < REGEN_DELAY_MS) return 'inCombat';
+    return null;
   }
 
   private expireEffects(p: Player, now: number): void {
@@ -3052,6 +3101,8 @@ export class World {
   }
 
   private playerSpeedFactor(p: Player, now: number): number {
+    // 飞鹰坐骑保持独立航速：不受冰冻、物资与职业被动影响，落地后立即恢复地面规则。
+    if (p.mount) return MOUNT_SPEED_MULTIPLIER;
     return (p.relicId ? RELIC.speed : 1) * frostSpeedFactor(true, p.frostUntil, now) * playerSpeed(p, now);
   }
 
@@ -3790,6 +3841,8 @@ export class World {
     }
     if (target.kind === 'monster' && (target.brokenArmorUntil ?? 0) > now) amount = Math.round(amount * ARMOR_BREAK_MONSTER_MULTIPLIER);
     if (target.kind === 'player') {
+      // 命中即落地；护盾吸收也算受击，避免靠坐骑速度免疫近战追击。
+      if (target.mount) this.setMount(target, undefined);
       this.setCombatStance(target, now + REGEN_DELAY_MS);
       this.interactions.cancel(target);
       this.relics.cancel(target, '受到攻击，物资读条已中断。');
@@ -4062,6 +4115,7 @@ export class World {
       e.shieldUntil = e.shieldAmount = 0;
     }
     if (e.kind === 'player') {
+      if (e.mount) this.setMount(e, undefined);
       this.setCombatStance(e, undefined);
       this.setPlayerTarget(e, 0);
       e.repelUntil = e.armorBreakUntil = e.dodgeUntil = undefined;

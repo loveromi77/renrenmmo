@@ -22,7 +22,7 @@ import { isGem, weaponGem } from './items';
 import type { CampRequest } from './forestry';
 import { readSmith } from './mining';
 import type { SmithRequest, WorkPose, Pickaxe } from './mining';
-import type { GemId, AffixMap, EnhanceMap, Equipment, EquipSlot, ItemId } from './items';
+import type { GemId, AffixMap, EnhanceMap, Equipment, EquipSlot, ItemId, MountKind } from './items';
 import { ENHANCE_ERRORS } from './enhance';
 import type { EnhanceProblem } from './enhance';
 import type { Affix } from './affixes';
@@ -109,6 +109,8 @@ export interface CharacterInfo {
   combatTargetId?: number;
   /** 战士双手近战武器处于交战握姿。进场时也同步，和是否锁定目标相互独立。 */
   combatStance?: true;
+  /** 正在骑乘的坐骑；离场或落地后省略。 */
+  mount?: MountKind;
   id: number;
   kind: CharacterKind;
   name: string;
@@ -361,6 +363,8 @@ export interface ThreatOwn {
 
 export type EquipErrorReason = 'busy' | 'dead' | 'unavailable';
 
+export type UseErrorReason = 'noTreasure' | 'inCombat' | 'duel' | 'relic' | 'busy';
+
 export type ServerMsg =
   | AttributeState
   | { t: 'attributeError'; requestId: number; text: string }
@@ -383,6 +387,7 @@ export type ServerMsg =
   | { t: 'restPose'; id: number; at: Point | null }
   | { t: 'combatTarget'; id: number; targetId: number }
   | { t: 'combatStance'; id: number; active: boolean }
+  | { t: 'mount'; id: number; mount: MountKind | null }
   /** 怪物的攻击目标变了；可靠投递，targetId 为 null 表示当前没有普攻目标。 */
   | { t: 'monsterTarget'; id: number; targetId: number | null }
   /** 选中怪物的仇恨概况；不可靠，只发给当前选中它的玩家。 */
@@ -457,7 +462,7 @@ export type ServerMsg =
   | { t: 'equipError'; requestId: number; reason: EquipErrorReason }
   | { t: 'discardError'; requestId: string; reason: DiscardErrorReason }
   | { t: 'treasureHint'; x: number; z: number; until: number }
-  | { t: 'useError'; item: ItemId; reason: 'noTreasure' }
+  | { t: 'useError'; item: ItemId; reason: UseErrorReason }
   | { t: 'itemEffect'; item: ItemId; until: number }
   /** 已穿戴的完整外观同步给视野内玩家，不随快照丢弃。 */
   | { t: 'equipment'; id: number; equipment: Equipment; equipmentEnhance?: EnhanceMap }

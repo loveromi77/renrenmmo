@@ -1,6 +1,6 @@
 import type { AttributeAllocation, AttributePoints, CharacterClass, MageCast } from '@mmo/shared';
 import type {
-  ActiveEffect, Appearance, Bag, BossCast, CHAT_VERSION, Equipment, Faction, ItemId,
+  ActiveEffect, Appearance, Bag, BossCast, CHAT_VERSION, Equipment, Faction, ItemId, MountKind,
   MonsterKind, QuestState, SkillId, combatStats, Mover, Point, ServerMsg, FirearmState,
   DiscardReceipt, CombatMotion, ThreatTable, WarehouseBagChange,
 } from '@mmo/shared';
@@ -191,6 +191,8 @@ export interface Player extends EntityBase {
   lastCombatAt: number;
   /** 只用于交战握姿。出生和复活的脱战等待不触发握姿。 */
   combatStanceUntil?: number;
+  /** 正在骑乘的坐骑。只存在内存，受击、倒地或离线时立即落地。 */
+  mount?: MountKind;
   bag: Bag;
   /** 符文袋：按「种类_档位」计数，不占背包格子。 */
   runes: RunePouch;

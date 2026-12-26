@@ -15,7 +15,7 @@ import {
 } from '@mmo/shared';
 import type {
   ActiveEffect, Appearance, AvatarModel, CharacterKind, Equipment, EquipSlot, Faction,
-  ItemId, MonsterKind, Point, SkillHitFx, WeaponKind,
+  ItemId, MonsterKind, MountKind, Point, SkillHitFx, WeaponKind,
 } from '@mmo/shared';
 import { isBowShot, mountBowRelease, ProfessionPose } from './professionPose';
 import { BowDraw } from './bowEffects';
@@ -28,6 +28,7 @@ import { tintOutfitMaterial } from './outfitMaterials';
 import { batchOutfit, outfitPart, type OutfitPart } from './outfitBatch';
 import { loadModelSource } from './modelSources';
 import { SceneModelLoader } from './sceneModelLoader';
+import { EagleMount } from './eagleMount';
 import { ModelSubscriptions } from './modelSubscriptions';
 import { bindPlayerBody } from './bodyBatch';
 import { optimizeCharacterShader } from './characterShader';
@@ -90,6 +91,8 @@ export interface EntityViewInfo {
   level?: number;
   monsterKind?: MonsterKind;
   effects?: ActiveEffect[];
+  /** 进场时已经骑乘的坐骑。 */
+  mount?: MountKind | null;
 }
 
 /** 没有模型、用胶囊体代替时的身高。 */
@@ -412,7 +415,43 @@ export class EntityView {
   portrait: AvatarModel;
   /** 角色的身高，点选和飘字用它确定位置。 */
   height = FALLBACK_HEIGHT;
-  get headY(): number { return this.root.position.y + this.height; }
+  get headY(): number {
+    return this.root.position.y + this.height + (this.mountVisual && this.eagle ? this.eagle.riderLift : 0);
+  }
+  /** 当前是否骑着坐骑（含起飞、降落动画）。 */
+  get mounted(): boolean { return this.mountKind !== null; }
+  private mountKind: MountKind | null = null;
+  private mountVisual = false;
+  private eagle?: EagleMount;
+
+  /** 服务器确认的坐骑变化；null 表示落地或收回。 */
+  setMount(mount: MountKind | null | undefined): void {
+    const next = mount ?? null;
+    if (this.mountKind === next) return;
+    this.mountKind = next;
+    if (next) {
+      if (!this.eagle) {
+        this.eagle = new EagleMount();
+        this.root.add(this.eagle.root);
+      }
+      this.eagle.setMounted(true);
+      this.resting = this.sittingDown = false;
+      this.interruptBow();
+      this.mountVisual = true;
+      this.shadowDirty = true;
+      this.refreshAction();
+    } else if (!this.dead) {
+      this.eagle?.setMounted(false);
+    }
+  }
+
+  /** 倒地时连人带鹰直接收起。 */
+  private dropMount(): void {
+    this.mountKind = null;
+    this.mountVisual = false;
+    this.eagle?.hideImmediate();
+    if (this.model) this.model.position.y = 0;
+  }
   private readonly label: WorldLabel;
   private readonly labelName: Text;
   private militaryLabel?: HTMLSpanElement;
@@ -432,7 +471,7 @@ export class EntityView {
   }
 
   sampleFeet(now: number, emit: Stamp): void {
-    if (!this.player || !this.model || this.dead || this.disposed || now < this.displacedUntil) return;
+    if (!this.player || !this.model || this.dead || this.disposed || this.mountVisual || now < this.displacedUntil) return;
     this.contacts ??= new FootContacts(this.model, THREE.MathUtils.clamp(this.height / 1.81, .8, 1.15));
     const pose = this.combatPose?.skill;
     const gait = pose === 'jump' ? 'jump' : this.moving && !pose ? 'run' : 'still';
@@ -667,6 +706,7 @@ export class EntityView {
     this.appearance = info.appearance ?? defaultAppearance(look.model);
     if (this.remotePlayer) this.setForeground(false);
     this.refreshModel(deferCreature);
+    if (info.mount) this.setMount(info.mount);
   }
 
   get inForeground(): boolean { return this.foreground; }
@@ -1256,6 +1296,7 @@ export class EntityView {
     this.deathStartedAt = dead && this.remotePlayer && !instant ? performance.now() : undefined;
     this.contacts?.reset();
     if (dead) {
+      this.dropMount();
       this.interruptBow();
       this.combatStance = false;
       this.magePose = null;
@@ -1788,7 +1829,7 @@ export class EntityView {
 
   /** 服务器确认的休息状态驱动坐姿；移动和战斗可以立即抢占，不等待起身动画。 */
   setResting(resting: boolean, interrupted = false): void {
-    if (resting && (this.dead || this.moving || this.punching)) return;
+    if (resting && (this.dead || this.moving || this.punching || this.mountKind)) return;
     if (this.resting === resting) return;
     if (resting) this.interruptBow();
     this.resting = resting;
@@ -1945,6 +1986,17 @@ export class EntityView {
       this.magePose = null; this.refreshAction();
     }
     this.setGlow?.update(dt);
+    if (this.eagle) {
+      const diff = Math.atan2(Math.sin(this.targetYaw - this.yaw), Math.cos(this.targetYaw - this.yaw));
+      const bank = this.moving ? THREE.MathUtils.clamp(diff * 0.55, -0.38, 0.38) : 0;
+      this.eagle.update(dt, this.moving && !this.combatPose, bank);
+      const visual = this.mountKind !== null || this.eagle.visible;
+      if (visual !== this.mountVisual) {
+        this.mountVisual = visual;
+        this.refreshAction();
+      }
+      if (this.model) this.model.position.y = this.mountVisual ? this.eagle.riderLift : 0;
+    }
     if (this.combatPose) {
       const now = performance.now();
       const awaitingMotion = this.motionPrediction === this.combatPose.skill &&
@@ -1987,7 +2039,7 @@ export class EntityView {
     // 从头顶沿屏幕向上留空。标签挂在角色身上，要抵消角色转身，否则俯视时血条会转到身体前面。
     inverseFacing.copy(this.root.quaternion).invert();
     this.label.position.copy(screenUp).multiplyScalar(LABEL_GAP).applyQuaternion(inverseFacing);
-    this.label.position.y += this.height;
+    this.label.position.y += this.height + (this.mountVisual && this.eagle ? this.eagle.riderLift : 0);
     if (this.flashLeft > 0) {
       this.flashLeft = Math.max(0, this.flashLeft - dt);
       const strength = this.flashLeft / FLASH_SECONDS;
@@ -2056,6 +2108,10 @@ export class EntityView {
     this.pendingOutfit = null;
     this.pendingCreature = null;
     this.clearSpeech();
+    this.eagle?.dispose();
+    this.eagle = undefined;
+    this.mountKind = null;
+    this.mountVisual = false;
     this.root.removeFromParent();
     this.label.element.remove();
     this.clearOutfit();
@@ -2160,7 +2216,8 @@ export class EntityView {
       (pistol ? (this.guardLeft > 0 ? this.pistolAims[this.pistolAim] : null) ?? this.pistolIdle ?? this.idle
         : this.weapon && this.guardLeft > 0 && this.guard ? this.guard : this.idle);
     const reloading = pistol && this.reloadDeadline !== null && this.pistolReload;
-    const combat = this.combatPose;
+    const riding = this.mountVisual && !this.dead;
+    const combat = riding ? undefined : this.combatPose;
     let pose: THREE.AnimationAction | undefined;
     let duration = combat?.duration ?? 0;
     let elapsed = combat ? now - (combat.until - duration) : 0;
@@ -2198,8 +2255,8 @@ export class EntityView {
       this.transient = axe?.carry(this.restExit) ?? this.restExit;
     const upper = mageAction ? staff?.upper ?? this.mageUpper.get(mageClip) ?? null :
       reloading ? this.pistolReloadUpper : this.punching ? this.punchUpper : staffRun || carryRun ? null : motions?.idle.upper ?? null;
-    const nextOverlay = !this.dead && !pose && this.moving && run && this.lowerRuns.has(run) ? upper : null;
-    const next = this.dead ? this.death : pose ? pose : nextOverlay ? this.lowerRuns.get(run!)! :
+    const nextOverlay = !this.dead && !riding && !pose && this.moving && run && this.lowerRuns.has(run) ? upper : null;
+    const next = this.dead ? this.death : riding ? rest ?? standing : pose ? pose : nextOverlay ? this.lowerRuns.get(run!)! :
       mageAction ? mageAction : reloading ? this.pistolReload : this.punching ? this.punch : this.transient ? this.transient :
       this.moving ? (this.walking && this.walk ? this.walk : carryRun ?? staffRun ?? run) :
       this.resting && rest ? rest : this.talkLeft > 0 && this.talk ? this.talk : standing;

@@ -6,7 +6,7 @@ import type { BowImpact } from './bowEffects';
 import { isBowShot } from './professionPose';
 import { STAFF_FLIGHT_MS, STAFF_RELEASE_MS } from './weaponMotions';
 import { professionSpeed, frostSpeedFactor, firearmProblem, isRangerShot, SPARK_MAX_STACKS } from '@mmo/shared';
-import type { MageCast, CharacterClass } from '@mmo/shared';
+import type { MageCast, CharacterClass, MountKind } from '@mmo/shared';
 import { RELIC, honorTitle, mentorPosition, CLIENT_QUEST_INTERACTION_RANGE } from '@mmo/shared';
 import { RelicView } from './relicView';
 import { CombatFeedback } from './combatFeedback';
@@ -28,6 +28,7 @@ import {
   MERCHANT_NAME,
   merchantPosition,
   MOVE_SPEED,
+  MOUNT_SPEED_MULTIPLIER,
   WAREHOUSE_NPC_NAME,
   warehousePosition,
   MONSTERS,
@@ -304,6 +305,9 @@ export class Game {
   private selfView: EntityView | null = null;
   private selfName: string | null = null;
   private selfDead = false;
+  private selfMounted = false;
+  private mountReadyAt = 0;
+  private mountHintAt = 0;
   private selfRestAt: Point | null = null;
   private lostInPvp = false;
   private selfHp = PLAYER_MAX_HP;
@@ -618,6 +622,11 @@ export class Game {
       case 'partyRecruit': this.hud.setPartyRecruit(msg.posts); break;
       case 'partyApplications': this.hud.setPartyApplications(msg.postId, msg.applicants); break;
       case 'workPose': this.applyWork(msg.id,this.viewOf(msg.id),msg.pose); break;
+      case 'mount': {
+        this.viewOf(msg.id)?.setMount(msg.mount);
+        if (msg.id === this.selfId) this.onSelfMount(msg.mount);
+        break;
+      }
       case 'restPose': {
         const view = this.viewOf(msg.id);
         if (msg.id === this.selfId) this.selfRestAt = msg.at;
@@ -866,9 +875,20 @@ export class Game {
         this.hud.setTreasureHint(msg.x, msg.z, performance.now() + Math.max(0, msg.until - this.net.serverNow()));
         this.interactions.notify('最近的可开启宝箱已在小地图上标出，60 秒内有效。', 'treasure_scroll');
         break;
-      case 'useError':
-        this.interactions.notify('附近没有可开启的宝箱，卷轴没有消耗。', msg.item);
+      case 'useError': {
+        if (msg.reason === 'noTreasure') {
+          this.interactions.notify('附近没有可开启的宝箱，卷轴没有消耗。', msg.item);
+        } else if (ITEMS[msg.item].mount) {
+          const text = msg.reason === 'inCombat' ? '战斗中无法召唤飞鹰，请先脱离战斗。'
+            : msg.reason === 'duel' ? '单挑中无法召唤飞鹰。'
+              : msg.reason === 'relic' ? '携带或争夺物资时无法召唤飞鹰。'
+                : '请先完成当前动作再召唤飞鹰。';
+          this.interactions.notify(text, msg.item);
+        } else if (this.selfMounted) {
+          this.interactions.notify('骑乘飞鹰时无法使用物品，请先落地。', msg.item);
+        }
         break;
+      }
       case 'itemEffect':
         this.interactions.notify(msg.item === 'rations' ? '行军口粮生效：移动中恢复，受击后中断。' :
           `抗灼药剂生效：剩余 ${Math.ceil((msg.until - this.net.serverNow()) / 1000)} 秒。`, msg.item);
@@ -1150,6 +1170,7 @@ export class Game {
       // 进入世界，或者死亡后在出生点复活（服务端按“离开再进入”处理）。
       this.selfName = info.name;
       this.selfRestAt = info.restAt ?? null;
+      this.selfMounted = !!info.mount;
       this.selfFaction = info.faction;
       this.selfClass = info.classId ?? 'adventurer';
       this.military.setPlayer(this.selfClass, info.level ?? this.hud.characterLevel);
@@ -1188,9 +1209,11 @@ export class Game {
       this.selfView.setEquipment(info.equipment ?? {});
       this.selfView.setCombatStance(!!info.combatStance);
       this.selfView.setReload(info.reloadUntil ?? null, this.net.serverNow());
+      this.selfView.setMount(info.mount ?? null);
       this.selfView.place(info.x, info.z);
       this.rig.snapTo(info.x, info.z);
       this.hud.show();
+      this.hud.setMounted(this.selfMounted);
       this.setSelfMaxHp(info.maxHp);
       this.onSelfState(info.x, info.z, info.state, info.hp, info.respawnAt);
       this.skillEffects.track(info.id, this.selfView, info.effects ?? [], this.net.serverNow());
@@ -1241,6 +1264,7 @@ export class Game {
     remote.view.setHp(info.hp);
     remote.view.setEquipment(info.equipment ?? {});
     remote.view.setCombatStance(!!info.combatStance);
+    remote.view.setMount(info.mount ?? null);
     remote.view.setReload(info.reloadUntil ?? null, this.net.serverNow());
     if (info.cast) this.telegraphs.set(info.id, info.cast);
     // 进入视野时已经死了的，直接显示倒地的样子，不再播一遍倒下的过程。
@@ -1258,7 +1282,7 @@ export class Game {
   private showCarrier(id: number, until: number): void {
     if (id === this.selfId) {
       this.relics.carriedUntil = until;
-      this.local.speedFactor = (until ? RELIC.speed : 1) * this.movementFactor(this.net.serverNow());
+      this.syncSpeedFactor();
     } else {
       const remote = this.remotes.get(id);
       if (remote) remote.relicUntil = until;
@@ -1351,6 +1375,12 @@ export class Game {
     if (!dead) this.lostInPvp = false;
     if (dead !== this.selfDead) {
       this.selfDead = dead;
+      if (dead && this.selfMounted) {
+        this.selfMounted = false;
+        this.selfView?.setMount(null);
+        this.hud.setMounted(false);
+        this.syncSpeedFactor();
+      }
       this.autoAttack.reset();
       this.selfView?.setDead(dead, respawnAt !== undefined);
       this.input.enabled = !dead && !this.hud.panelOpen;
@@ -1593,6 +1623,32 @@ export class Game {
     if (id !== this.selfId) this.playAt('drink', x, z, false);
   }
 
+  /** 本人骑乘状态变化时同步 HUD、目标与速度；飞行中不能战斗、交互或交易。 */
+  private onSelfMount(mount: MountKind | null): void {
+    const mounted = !!mount;
+    if (mounted === this.selfMounted) return;
+    this.selfMounted = mounted;
+    this.hud.setMounted(mounted);
+    if (mounted) {
+      this.selfRestAt = null;
+      this.clearTarget(false);
+      this.autoAttack.reset();
+      this.headingToShop = null;
+      this.headingToWarehouse = null;
+      this.quest?.interrupt();
+      this.interactions.cancelApproach();
+    }
+    this.syncSpeedFactor();
+  }
+
+  private mountHint(text: string): void {
+    const now = performance.now();
+    if (now < this.mountHintAt || !this.selfView) return;
+    this.mountHintAt = now + 800;
+    const { x, z } = this.selfView.root.position;
+    this.floating.spawn(x, this.selfView.headY + 1.8, z, text, 'skill-error-text');
+  }
+
   private showSkillError(reason: SkillErrorReason, busyReason?: SkillBusyReason): void {
     if (!this.selfView) return;
     const busy = busyReason && {
@@ -1603,6 +1659,7 @@ export class Game {
       class: '当前职业无法使用', mana: '法力不足', manaFull: '法力已满', focus: '专注不足', ammo: '弹匣已空，请换弹', reloading: '正在换弹', moving: '请站定后施法', busy: busy ?? '请先结束当前动作', target: '需要近处可攻击的目标', weapon: '需要装备适合此技能的武器', blocked: '前方空间不足',
       range: '目标距离过远', obstructed: '目标被障碍物挡住',
       locked: '技能尚未解锁', cooldown: '技能还在冷却', missingItem: '战斗徽记不足', dead: '倒地时无法施放',
+      mounted: '骑乘飞鹰时无法施放技能，请先落地',
     }[reason];
     const now = performance.now();
     if (this.lastSkillError?.text === text && now < this.lastSkillError.until) return;
@@ -1702,8 +1759,17 @@ export class Game {
   /** 喝一瓶治疗药水。能不能喝由服务器判定，这里只拦掉明显喝不了的情况。 */
   private usePotion(item: ItemId = 'potion', index?: number): void {
     const now = performance.now();
-    if (!this.selfView || this.selfDead || now < this.potionReadyAt) return;
-    if ((this.inventory?.[item] ?? 0) < 1 || ((ITEMS[item].heal || ITEMS[item].useEffect === 'rations') && this.selfHp >= this.selfMaxHp)) return;
+    if (!this.selfView || this.selfDead) return;
+    const def = ITEMS[item];
+    if (def.mount) {
+      // 坐骑物品可以反复召唤、收回，不占用治疗药水的冷却。
+      if ((this.inventory?.[item] ?? 0) < 1 || now < this.mountReadyAt) return;
+      this.mountReadyAt = now + 500;
+      this.net.send({ t: 'use', item, index });
+      return;
+    }
+    if (now < this.potionReadyAt) return;
+    if ((this.inventory?.[item] ?? 0) < 1 || ((def.heal || def.useEffect === 'rations') && this.selfHp >= this.selfMaxHp)) return;
     this.potionReadyAt = now + USE_RETRY_MS;
     this.net.send({ t: 'use', item, index });
   }
@@ -1979,6 +2045,10 @@ export class Game {
       ev.preventDefault();
       this.reload();
     }
+    else if ((ev.key === 'h' || ev.key === 'H') && !this.hud.panelOpen && !this.selfDead) {
+      ev.preventDefault();
+      this.usePotion('eagle_mount');
+    }
     else if (ev.key === 'b' || ev.key === 'B') this.hud.toggleBag();
     else if (ev.key === 'm' || ev.key === 'M') { ev.preventDefault(); this.hud.toggleMap(); }
     else if (ev.key === 'Escape') {
@@ -2004,6 +2074,7 @@ export class Game {
   }
 
   private reload(): void {
+    if (this.selfMounted) { this.mountHint('骑乘飞鹰时无法换弹，请先落地'); return; }
     if (!this.selfDead && isPistol(this.equipment)) this.net.send({ t: 'reload' });
   }
 
@@ -2017,6 +2088,7 @@ export class Game {
 
   private useSkill(skill: SkillId): void {
     if (this.selfDead || this.selfName === null || !this.selfView || this.local.inCombatMotion) return;
+    if (this.selfMounted) { this.showSkillError('mounted'); return; }
     // 场景里的鼠标绑定可以绕过动作栏，选敌和交互完成后再拦截不可释放的射击。
     if (isRangerShot(skill) && isPistol(this.equipment)) {
       const problem = firearmProblem(this.firearm);
@@ -2077,6 +2149,12 @@ export class Game {
     this.mageEffects.release(msg.id, msg.skill, msg.from, msg.to, this.net.serverNow(), msg.staff);
     this.sound?.cancel?.('cast-' + msg.id);
     this.playAt(SPELL_CUES[msg.skill], msg.from.x, msg.from.z, msg.id === this.selfId);
+  }
+
+  /** 骑乘时按坐骑航速；落地后恢复物资、冰冻与职业被动的常规倍率。 */
+  private syncSpeedFactor(): void {
+    this.local.speedFactor = this.selfMounted ? MOUNT_SPEED_MULTIPLIER
+      : (this.relics.carriedUntil ? RELIC.speed : 1) * this.movementFactor(this.net.serverNow());
   }
 
   private movementFactor(now: number): number {
@@ -2254,6 +2332,7 @@ export class Game {
   /** 鼠标右键、触摸和左键点中可交互对象时沿用同一入口。 */
   private handleScenePick(id: number): boolean {
     if (id === 0) return false;
+    if (this.selfMounted) { this.mountHint('骑乘飞鹰时无法交互，请先落地'); return true; }
     const drop = this.drops.get(id);
     if (drop) {
       // 寻路成功后才接管移动，走到物品跟前由服务器自动拾取。
@@ -2289,6 +2368,7 @@ export class Game {
   /** F 键和横屏交互键共用距离判定及点选入口。 */
   private interactNearby(): void {
     if (!this.selfView || this.selfDead) return;
+    if (this.selfMounted) { this.mountHint('骑乘飞鹰时无法交互，请先落地'); return; }
     let nearestId = 0;
     let closest = KEY_INTERACT_RANGE;
     const consider = (id: number, x: number, z: number, reach = 0): void => {
@@ -2313,6 +2393,7 @@ export class Game {
   private selectNearestTarget(): boolean {
     if (!this.selfView || this.selfDead || this.hud.panelOpen || this.quest?.dialog.open ||
       this.relics.panel.mode || this.interactions.panel.hidden === false) return false;
+    if (this.selfMounted) { this.mountHint('骑乘飞鹰时无法战斗，请先落地'); return false; }
     let nearestId = 0, nearest: Remote | undefined, closest = Infinity;
     for (const [id, remote] of this.remotes) {
       if (!this.canAttack(remote) || !Number.isFinite(remote.x) || !Number.isFinite(remote.z)) continue;
@@ -2336,6 +2417,7 @@ export class Game {
   /** 点中的对象和已有锁定优先。跑动中左键普攻落空时，先尝试锁定射程内的怪物。 */
   private onAttackPick(px: number, py: number, slot: MouseSlot = 0): boolean {
     if (!this.selfView || this.selfDead) return false;
+    if (this.selfMounted) { this.mountHint('骑乘飞鹰时无法战斗，请先落地'); return false; }
     const picked = this.pickAt(px, py);
     if (picked !== 0 && !this.remotes.has(picked)) {
       this.handleScenePick(picked);
@@ -2390,6 +2472,7 @@ export class Game {
   /** 普攻键接管自动攻击，但只停止追击器发出的路线，不打断摇杆或点地移动。 */
   private startTouchAttack(): boolean {
     if (!this.selfView || this.selfDead || this.hud.panelOpen || this.hud.editingActions) return false;
+    if (this.selfMounted) { this.mountHint('骑乘飞鹰时无法战斗，请先落地'); return false; }
     const profile = attackProfile(this.equipment, this.relics.level);
     const id = this.selectedId || this.autoAttack.nearestMonster(performance.now(), this.local, this.remotes, profile);
     const remote = this.remotes.get(id);
@@ -2411,6 +2494,7 @@ export class Game {
   }
 
   private sendAttack(pressed: boolean): void {
+    if (pressed && this.selfMounted) return;
     this.net.send({ t: 'attack', pressed, ...(pressed && this.attackDirection ? { direction: this.attackDirection } : {}) });
     if (!pressed) this.attackDirection = undefined;
   }
@@ -2425,6 +2509,7 @@ export class Game {
   /** 模式二：鼠标键点到敌人先选中再释放槽位动作；点到场景对象仍走普通交互。 */
   private onMouseSkill(slot: MouseSlot, px: number, py: number): void {
     if (!this.selfView || this.selfDead || this.hud.panelOpen) return;
+    if (this.selfMounted) { this.mountHint('骑乘飞鹰时无法战斗，请先落地'); return; }
     if (this.mouseAttackSlot !== null && this.mouseAttackSlot !== slot) this.onMouseRelease(this.mouseAttackSlot);
     const action = this.hud.mouseAction(slot);
     if (action.kind === 'attack') {
@@ -2722,7 +2807,7 @@ export class Game {
     const id = this.autoAttack.acquire({
       now, self: this.local,
       busy: !!this.mageCast || this.duelSession.busy || this.movementActive || this.jumpInput === 'pending' || this.local.hasMovement || this.local.display.yaw !== undefined ||
-        this.headingToShop !== null || this.selfRestAt !== null || this.relics.busy || this.interactions.busy || !!this.quest?.busy,
+        this.headingToShop !== null || this.selfRestAt !== null || this.relics.busy || this.interactions.busy || !!this.quest?.busy || this.selfMounted,
       alive: !!this.selfView && this.selfName !== null && !this.selfDead, foreground: document.visibilityState === 'visible',
       selectedId: this.selectedId,
     }, this.remotes, attackProfile(this.equipment, this.relics.level));
@@ -2872,7 +2957,7 @@ export class Game {
     this.input.update(now);
     this.hud.duel.frame(this.net.serverNow());
     this.hud.updateCast(this.net.serverNow());
-    this.local.speedFactor = (this.relics.carriedUntil ? RELIC.speed : 1) * this.movementFactor(this.net.serverNow());
+    this.syncSpeedFactor();
 
     const fromX = this.local.x, fromZ = this.local.z;
     const ordinaryRun = this.directionalInput && !this.local.correcting && !this.local.inCombatMotion;

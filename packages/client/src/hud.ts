@@ -146,6 +146,11 @@ export class Hud {
     }
     this.updateCooldown(performance.now());
   }
+  setMounted(mounted: boolean): void {
+    if (this.mounted === mounted) return;
+    this.mounted = mounted;
+    this.updateCooldown(performance.now());
+  }
   setCast(cast: MageCast | null): void { this.mageCast = cast; this.castBar.hidden = !cast; }
   updateCast(now: number): void {
     const cast = this.mageCast; if (!cast) return;
@@ -247,6 +252,7 @@ export class Hud {
   private skillCooldowns: Partial<Record<SkillId, number>> = {};
   private hasIdleWeapon = false;
   private potionReadyAt = 0;
+  private mounted = false;
   private externalPanel = false;
 
   constructor(
@@ -937,7 +943,7 @@ export class Hud {
     const canHeal = this.currentHp < this.maxHp && now >= this.potionReadyAt;
     const reason = this.currentHp >= this.maxHp ? '生命已满' : now < this.potionReadyAt ? '补给仍在冷却' : '当前无法使用';
     this.bag.setUsability(alive, canHeal, reason, now >= this.potionReadyAt,
-      this.classId === 'mage' && this.mana < this.maxMana);
+      this.classId === 'mage' && this.mana < this.maxMana, this.mounted);
     const state = {
       classId: this.classId, mana: this.mana, maxMana: this.maxMana, spellReadyAt: this.spellReadyAt,
       casting: !!this.mageCast, hp: this.currentHp, maxHp: this.maxHp, level: this.level, items: this.currentItems,

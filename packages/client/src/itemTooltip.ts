@@ -160,7 +160,7 @@ function category(item: ItemId): string {
   const def = ITEMS[item];
   if (item === 'gold') return '货币';
   if (def.slot) return SLOT_NAMES[def.slot];
-  return def.usable ? '补给' : '战利品';
+  return def.mount ? '坐骑' : def.usable ? '补给' : '战利品';
 }
 
 /** 只生成可测试的数据，DOM 提示框和背包详情共用相同的权威物品定义。 */

@@ -216,6 +216,12 @@ pnpm capacity --count 1000 --suite   # 独立测试服常规验收 Tick P95/P99 
 - `EnhancePanel` 按部位分组列出已穿戴和行囊中通过 `canEquipClass` 的装备，已穿戴优先。按名称、部位和来源筛选时保留真实格号，筛掉选中项时清除详情和提交入口。强化预览使用当前角色的职业系数，保留强化等级、宝石和词条，显示成功率、费用及缺口。宝石页 `SmithPanel` 用卡片列出已穿戴主手和行囊武器。
 - 两页对已穿戴装备只先发 `unequip`，行囊已满时禁用。以 `inv` 中的装备栏和行囊为准。原部位已空且仅有一个新增格的物品、强化等级、宝石和词条都匹配时，才能接续选中。切页、关闭或改选后不能抢回选择。卸下等待上限 4 秒，确认后再锁定操作 500 毫秒。保护期内按住强化按钮，恢复后松开也不能提交。强化、镶嵌和拆卸均须玩家重新点击，由服务器结算。回归见 `villageForgeUi.test.ts` 和启用 `MMO_AUTH_TEST_CHROMIUM` 的 `villageForgeBrowser.test.ts`。
 
+**飞鹰坐骑**
+
+- `ItemDef.mount` 目前只有 `eagle_mount`（飞鹰坐骑）。坐骑只存在 `Player.mount` 内存中，不落库；`useItem` 反复使用不消耗、不占药水冷却，`mountProblem` 依次校验单挑、物资、读条／交互和脱战 6 秒。
+- 骑乘时 `playerSpeedFactor` 直接返回 `MOUNT_SPEED_MULTIPLIER`，客户端 `syncSpeedFactor` 同步；不能战斗、施法、换弹、交互、拾取、换装、交易、采集与锻造。受击、死亡、断线、发起单挑自动落地。
+- 可靠消息 `mount` 与 `CharacterInfo.mount` 恢复外观；客户端 `eagleMount.ts` 负责程序化飞鹰与振翅，`EntityView` 用坐姿拉起骑手，`hud.setMounted` 控制背包与动作栏可用性。骑乘文案变动后运行 `pnpm fonts:check`。
+
 **法师和游侠武器**
 
 - 法师穿布甲，只持法杖，首次接令发 `mage_staff_1`。游侠穿皮甲，首次接令发 `bow_1`。所有 `weapon.kind = 'pistol'` 的装备只属于游侠，含七阶普通手枪、七阶魔铳与 `dragon_pistol`。沿用 `apprentice_pistol`、`mage_pistol_2..7` 存档编号，勿根据编号推断职业或法伤。弓、枪、法杖均占双手。

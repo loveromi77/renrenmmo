@@ -120,6 +120,7 @@ export class BagPanel {
   private slot?: EquipSlot;
   private choice?: Choice;
   private alive = true;
+  private mounted = false;
   private canHeal = false;
   private canUseOther = false;
   private canHealReason = '当前无法使用';
@@ -384,10 +385,11 @@ export class BagPanel {
     if (this.choice && this.bag.slots[this.choice.index]?.item !== this.choice.item) this.choice = undefined;
     if (this.open) this.render();
   }
-  setUsability(alive: boolean, canHeal: boolean, reason = '当前无法使用', canUseOther = canHeal, canRestoreMana = false): void {
+  setUsability(alive: boolean, canHeal: boolean, reason = '当前无法使用', canUseOther = canHeal, canRestoreMana = false, mounted = false): void {
     if (alive === this.alive && canHeal === this.canHeal && reason === this.canHealReason &&
-      canUseOther === this.canUseOther && canRestoreMana === this.canRestoreMana) return;
+      canUseOther === this.canUseOther && canRestoreMana === this.canRestoreMana && mounted === this.mounted) return;
     this.alive = alive;
+    this.mounted = mounted;
     this.attributes.setAlive(alive);
     this.canHeal = canHeal;
     this.canUseOther = canUseOther;
@@ -660,6 +662,7 @@ export class BagPanel {
       trading: this.trading,
       moveMode: this.moveMode,
       affixes: this.affixes,
+      mounted: this.mounted,
     });
     this.openContextMenu(ev, source, actions, id => {
       switch (id) {
@@ -864,7 +867,7 @@ export class BagPanel {
         uiText('detail-title', (trying ? '试穿 · ' : '') + enhanceName(def.name, enhance)),
       uiText(
         'detail-note',
-        [QUALITY_NAMES[def.quality], def.slot ? SLOT_NAMES[def.slot] : def.usable ? '补给' : '战利品',
+        [QUALITY_NAMES[def.quality], def.slot ? SLOT_NAMES[def.slot] : def.mount ? '坐骑' : def.usable ? '补给' : '战利品',
           itemNote(id, enhance, this.level, this.classId)].join(' · '),
       ),
     );
@@ -899,14 +902,14 @@ export class BagPanel {
     if (choice && (def.slot || def.usable)) {
       const action = button(
         'armory-action primary',
-        def.slot ? (trying ? '确认装备' : '已装备同款') : '使用',
+        def.slot ? (trying ? '确认装备' : '已装备同款') : def.mount ? (this.mounted ? '收回飞鹰' : '召唤飞鹰') : '使用',
         () => {
           if (def.slot) this.requestEquip(id, choice.index);
           else this.onUse?.(id, choice.index);
         },
       );
       const canEquip = !!prepareEquipFromBag(this.bag, this.gear, this.affixes, id, choice.index, this.enhances, { gem: this.gem });
-      action.disabled = !this.alive || (def.slot ? !trying || !canEquip : def.heal || def.useEffect === 'rations' ? !this.canHeal : !this.canUseOther);
+      action.disabled = !this.alive || (def.slot ? !trying || !canEquip : def.mount ? false : def.heal || def.useEffect === 'rations' ? !this.canHeal : !this.canUseOther);
       if (def.slot && !canEquipClass(this.classId, id)) { action.disabled = true; action.textContent = '当前职业不可穿戴'; }
       else if (def.slot && !meetsRank(id, this.rank)) { action.disabled = true; action.textContent = '军衔不足'; }
       else if (locked) { action.disabled = true; action.textContent = '等级不足'; }

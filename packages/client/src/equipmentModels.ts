@@ -74,6 +74,7 @@ export function itemModelRef(id: ItemId): ItemModelRef {
   }
   // 卷起的 Quaternius 卷轴比程序拼出的布卷更接近绷带在地上的轮廓。
   if (id === 'military_steel') return { file: 'item_refined_iron.glb' };
+  if (id === 'eagle_mount') return { file: 'item_sealed_scroll.glb' };
   if (id === 'bandage') return { file: 'item_scroll.glb' };
   return { file: `item_${id}.glb` };
 }

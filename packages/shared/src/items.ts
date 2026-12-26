@@ -28,6 +28,8 @@ export type ArmorMaterial = 'cloth' | 'leather' | 'plate' | 'mail';
 export type MeleeWeaponKind = 'blade' | 'axe' | 'hammer';
 export type WeaponKind = MeleeWeaponKind | 'pistol' | 'staff' | 'bow';
 export type Quality = 'common' | 'fine' | 'rare' | 'legendary';
+/** 可召唤的坐骑种类。目前只有飞鹰。 */
+export type MountKind = 'eagle';
 export const QUALITY_NAMES = { common: '普通', fine: '精良', rare: '稀有', legendary: '传奇' } as const;
 export const DRAGON_LEGENDARIES = ['dragon_blade', 'dragon_axe', 'dragon_hammer', 'dragon_pistol', 'dragon_shield', 'dragon_plate', 'dragon_bow', 'dragon_mace', 'dragon_staff', 'dragon_mail', 'dragon_cloth', 'dragon_leather'] as const;
 export type DragonLegendary = typeof DRAGON_LEGENDARIES[number];
@@ -89,7 +91,8 @@ export type ItemId =
   | 'cloth_hands_3' | 'leather_feet_3' | 'plate_head_3'
   | 'cloth_chest_4' | 'leather_chest_4' | 'plate_chest_4'
   | 'rations' | 'concentrated_potion' | 'treasure_scroll' | 'fire_resist_potion'
-  | 'refined_iron' | 'guard_bone' | 'rift_crystal' | 'dragon_ember';
+  | 'refined_iron' | 'guard_bone' | 'rift_crystal' | 'dragon_ember'
+  | 'eagle_mount';
 
 /** PvP 战败时可能损失的普通补给；钥匙、材料和高级药剂不在其中。 */
 export const PVP_LOSS_SUPPLIES = ['potion', 'bandage', 'rations', 'carrot', 'battle_sigil', 'mana_potion'] as const satisfies readonly ItemId[];
@@ -144,6 +147,8 @@ export interface ItemDef {
   readonly manaRestore?: number;
   readonly discardable?: boolean;
   readonly useEffect?: 'rations' | 'treasure' | 'fireResist';
+  /** 可反复使用的坐骑物品，使用时不消耗，也不存进角色存档。 */
+  readonly mount?: MountKind;
   readonly description?: string;
   readonly buyPrice?: number;
   readonly sellPrice?: number;
@@ -193,7 +198,7 @@ function defineItems(): Record<ItemId, ItemDef> {
       quality: 'common',
       stackSize,
       maxCount: BAG_SIZE * stackSize,
-      usable: !!(extra.heal || extra.manaRestore || extra.useEffect),
+      usable: !!(extra.heal || extra.manaRestore || extra.useEffect || extra.mount),
       ...(extra.slot && !extra.set ? { requiredLevel: GEAR_LEVELS[(extra.tier ?? 1) - 1] } : {}),
       ...extra,
     };
@@ -492,6 +497,8 @@ function defineItems(): Record<ItemId, ItemDef> {
     description: '标记最近一处可开启的已刷新宝箱。没有目标时不会消耗。' });
   add('fire_resist_potion', '抗灼药剂', { quality: 'fine', useEffect: 'fireResist', buyPrice: 90, sellPrice: 22,
     description: '30 秒内降低高阶裂隙恶魔灼热伤害的 30%。' });
+  add('eagle_mount', '飞鹰坐骑', { mount: 'eagle', quality: 'rare', buyPrice: 1200, sellPrice: 300,
+    description: '使用后召唤飞鹰并骑乘飞行，再次使用收回，不会消耗。骑乘时沿山道与旷野高速飞行，移动速度提升 75%；受击、倒地或下线会自动落地，骑乘中无法战斗、交互或拾取。' });
   add('refined_iron', '精铁矿', { stackSize: 20, sellPrice: 8, description: '用钢制矿镐在铁心洲采集，也可从铁锁箱或巨龙奖励中获得。精雕符文每次需要 2 份。' });
   add('guard_bone', '守军骨片', { quality: 'fine', stackSize: 20, sellPrice: 12,
     description: '击败骷髅幽魂或参与巨龙挑战获得，精雕符文每次需要 2 份。' });

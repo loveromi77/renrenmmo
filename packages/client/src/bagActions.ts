@@ -30,6 +30,7 @@ export function itemContextActions(options: {
   trading: boolean;
   moveMode?: boolean;
   affixes?: AffixMap;
+  mounted?: boolean;
 }): BagAction[] {
   const { bag, gear, item, alive, canUse, canUseReason, trading, moveMode = false, affixes = {} } = options;
   const def = ITEMS[item];
@@ -47,7 +48,12 @@ export function itemContextActions(options: {
       !meetsRank(item, options.rank) ? rankRequirement(item, options.rank) : !allowed ? `需要 ${def.requiredLevel} 级` :
       !alive ? '倒地时不能换装' : same ? '已装备同款' : '背包空间不足，无法收回互斥装备'));
   } else if (def.usable) {
-    actions.push(action('use', '使用', alive && canUse, !alive ? '倒地时不能使用' : canUseReason ?? '当前无法使用'));
+    if (def.mount) {
+      const mounted = !!options.mounted;
+      actions.push(action('use', mounted ? '收回飞鹰' : '召唤飞鹰', alive, !alive ? '倒地时不能使用' : undefined));
+    } else {
+      actions.push(action('use', '使用', alive && canUse, !alive ? '倒地时不能使用' : canUseReason ?? '当前无法使用'));
+    }
   }
   if (def.usable) actions.push(action('shortcut', '放入快捷栏'));
   if (trading && def.sellPrice !== undefined) {
